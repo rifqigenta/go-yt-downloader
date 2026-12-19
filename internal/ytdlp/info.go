@@ -1,4 +1,4 @@
-package main
+package ytdlp
 
 import (
 	"bytes"
@@ -8,17 +8,16 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"time"
 )
 
 type Format struct {
-	FormatID       string `json:"formatId"`
+	FormatID       string `json:"format_id"`
 	Ext            string `json:"ext"`
 	Resolution     string `json:"resolution"`
 	Height         int    `json:"height"`
 	VCodec         string `json:"vcodec"`
 	ACodec         string `json:"acodec"`
-	FileSize       int64  `json:"fileSize"`
+	FileSize       int64  `json:"filesize"`
 	FileSizeApprox int64  `json:"filesize_approx"`
 }
 
@@ -46,30 +45,34 @@ func (v VideoInfo) DurationString() string {
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 }
 
-func FetchInfo(ctx context.Context, videoURL string) (*VideoInfo, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+// FetchInfo menjalankan yt-dlp dan mengembalikan metadata video.
+func (c *Client) FetchInfo(ctx context.Context, videoURL string) (*VideoInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.InfoTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "yt-dlp",
-		"--dump-single-json",
-		"--no-playlist",
-		"--no-warnings",
-		videoURL,
-	)
+	cmd := exec.CommandContext(ctx, c.Bin,
+		"--dump-single-json", "--no-playlist", "--no-warnings", videoURL)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, errors.New("yt-dlp timeout (more than 60 seconds)")
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return nil, ErrTimeout
+		case errors.Is(ctx.Err(), context.Canceled):
+			return nil, ErrCanceled
 		}
-		return nil, fmt.Errorf("yt-dlp: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, &CommandError{Err: err, Stderr: strings.TrimSpace(stderr.String())}
 	}
+	return parseInfo(stdout.Bytes())
+}
 
+// parseInfo dipisah supaya bisa dites tanpa menjalankan yt-dlp.
+func parseInfo(data []byte) (*VideoInfo, error) {
 	var info VideoInfo
-	if err := json.Unmarshal(stdout.Bytes(), &info); err != nil {
+	if err := json.Unmarshal(data, &info); err != nil {
 		return nil, fmt.Errorf("gagal parse JSON: %w", err)
 	}
 	return &info, nil
